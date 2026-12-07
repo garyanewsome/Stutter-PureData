@@ -305,6 +305,49 @@ class ExtraModeTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
+class ThresholdTests(unittest.TestCase):
+    """Volume-threshold trigger: quiet noise, then a loud burst."""
+
+    def source(self, burst_end, seconds=4.0):
+        rng = random.Random(3)
+        x = []
+        for n in range(int(seconds * RATE)):
+            loud = RATE <= n < int(burst_end * RATE)
+            x.append(rng.uniform(-0.5, 0.5) if loud else rng.uniform(-0.02, 0.02))
+        return x
+
+    def test_a_loud_burst_starts_a_hold_and_it_releases_when_the_level_falls(self):
+        x = self.source(1.3)
+        y = render(x, [(10, "stut-thron 1; stut-thr -25")], 4.0)
+        # while the burst is playing the output is the repeated (quiet) lead-in, not the burst
+        self.assertLess(rms(y[int(1.03 * RATE):int(1.12 * RATE)]), 0.04)
+        self.assertGreater(rms(x[int(1.03 * RATE):int(1.12 * RATE)]), 0.2)
+        # it started promptly: the burst's loud body is gone from the output by 1.03 s
+        self.assertLess(max(abs(v) for v in y[int(1.05 * RATE):int(1.25 * RATE)]), 0.1)
+        # and after the burst (plus the 150 ms release time) the live signal is back
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(int(1.7 * RATE), int(3.9 * RATE))), 0.001)
+
+    def test_max_duration_ends_a_hold_and_it_does_not_retrigger_until_the_level_falls(self):
+        x = self.source(3.5)  # loud from 1.0 to 3.5 s
+        y = render(x, [(10, "stut-thron 1; stut-thr -25; stut-thrmax 500")], 4.0)
+        self.assertLess(rms(y[int(1.03 * RATE):int(1.3 * RATE)]), 0.04)  # holding
+        # released after ~0.5 s: live (loud) again, and it stays live while still loud
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(int(1.7 * RATE), int(3.4 * RATE))), 0.001)
+
+    def test_off_by_default_and_when_below_the_threshold(self):
+        x = self.source(1.3)
+        y = render(x, [], 4.0)
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(0, len(x), 5)), 0.001)
+        y = render(x, [(10, "stut-thron 1; stut-thr -3")], 4.0)  # burst RMS is about -11 dBFS
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(0, len(x), 5)), 0.001)
+
+    def test_switching_it_off_during_a_hold_releases_it(self):
+        x = self.source(3.5)
+        y = render(x, [(10, "stut-thron 1; stut-thr -25"), (1500, "stut-thron 0")], 4.0)
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(int(1.7 * RATE), int(3.4 * RATE))), 0.001)
+
+
+@unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
 class AutoTests(unittest.TestCase):
     def test_auto_mode_stutters_now_and_then_over_a_long_input(self):
         seconds = 15

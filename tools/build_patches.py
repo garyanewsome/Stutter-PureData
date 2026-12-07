@@ -373,8 +373,8 @@ def core() -> Patch:
     # The input level is measured by env~ (RMS over THR_WIN samples, every THR_HOP). When it
     # crosses above the threshold it sends stut-hold 1 (and starts the max-hold timer).
     # It sends stut-hold 0 when the level has stayed below the threshold for THR_REL_MS, or
-    # when the max-hold timer runs out. It never sends hold 0 unless it started the hold, so a
-    # MIDI hold is left alone. After a max-hold release it re-arms only once the level has
+    # when the max-hold timer runs out. It only sends hold 0 for a hold it started (but if a MIDI note is
+    # also held, its release ends that hold too: stut-hold is shared). After a max-hold release it re-arms only once the level has
     # fallen below the threshold again.
     p.obj("th_env", 1600, 280, f"env~ {THR_WIN} {THR_HOP}")
     p.obj("th_db", 1600, 310, "- 100")  # env~ gives dB with 100 = full scale
