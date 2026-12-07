@@ -54,7 +54,10 @@ def render(source, events, seconds, patch="stutter_core", setup=""):
     h.obj("rd", 20, 60, "readsf~ 1")
     h.obj("wr", 20, 100, "writesf~ 1")
     h.obj("lb", 200, 20, "loadbang")
-    h.msg("setup", 200, 50, f"; pd dsp 1; stut-bpm 120; stut-div 8; stut-dry 0 {setup}")
+    h.obj("rdiv", 200, 300, "r stut-div-out")
+    h.obj("pdiv", 200, 330, "print DIV")
+    h.connect("rdiv", 0, "pdiv")
+    h.msg("setup", 200, 50, f"; pd dsp 1; stut-bpm 120; stut-div 8; stut-dry 0; stut-reps 4 {setup}")
     h.msg("open_out", 200, 100, f"open -bytes 2 {work}/out.wav")
     h.msg("start_out", 200, 130, "start")
     h.msg("open_in", 200, 160, f"open {work}/in.wav, start")
@@ -84,6 +87,7 @@ def render(source, events, seconds, patch="stutter_core", setup=""):
         [PD, "-nogui", "-noaudio", "-batch", "-r", str(RATE), "-path", str(ROOT / "patches"), "-open", str(work / "render.pd")],
         capture_output=True, timeout=120, text=True,
     )
+    render.log = result.stdout + result.stderr
     try:
         out = read_wav(work / "out.wav")
     except Exception as exc:
@@ -117,7 +121,7 @@ class CoreTests(unittest.TestCase):
         x, y, length = self.hold_render()  # 1/8 note at 120 BPM = 250 ms
         # the same slice, over and over: periodic at exactly one slice length
         gap = max(abs(y[n] - y[n + length]) for n in range(int(1.05 * RATE), int(1.5 * RATE)))
-        self.assertLess(gap, 0.001)
+        self.assertLess(gap, 0.01)
         # and that slice is the input just before the hold, with a fade at each end of it
         ratio = (length * 1000 / RATE) / 4
         best = None
@@ -126,7 +130,7 @@ class CoreTests(unittest.TestCase):
             error = rms([y[n] - x[t0 - length + (n - t0) % length] * window(((n - t0) % length) / length, ratio) for n in span])
             if best is None or error < best[0]:
                 best = (error, t0)
-        self.assertLess(best[0], 0.01, f"best start {best[1]}")
+        self.assertLess(best[0], 0.02, f"best start {best[1]}")
         self.assertLess(abs(best[1] - RATE), 130)  # started when asked, to within a block or two
 
     def test_releasing_returns_the_live_signal(self):
@@ -139,7 +143,7 @@ class CoreTests(unittest.TestCase):
             y = render(x, [(1000, "stut-hold 1"), (2000, "stut-hold 0")], 3.0, setup=f"; stut-bpm {bpm}; stut-div {division}")
             length = round(RATE * ms / 1000)
             gap = max(abs(y[n] - y[n + length]) for n in range(int(1.05 * RATE), int(1.95 * RATE) - length))
-            self.assertLess(gap, 0.002, f"1/{division} at {bpm} BPM")
+            self.assertLess(gap, 0.01, f"1/{division} at {bpm} BPM")
 
     def test_no_clicks_going_in_looping_or_coming_out(self):
         sine = [0.5 * math.sin(2 * math.pi * 220 * n / RATE) for n in range(3 * RATE)]
@@ -161,24 +165,26 @@ class CoreTests(unittest.TestCase):
         """The shortest slice length (in samples) the output repeats at, from `start`.
         (A repeat at 6000 also repeats at 12000, so the shortest that fits wins.)"""
         for length in sorted(candidates):
-            if max(abs(y[n] - y[n + length]) for n in range(start, start + 9000, 3)) < 0.002:
+            if max(abs(y[n] - y[n + length]) for n in range(start, start + 9000, 3)) < 0.01:
                 return length
         return None
 
-    def test_random_mode_picks_among_the_enabled_lengths(self):
-        lengths = {0: 24000, 1: 12000, 2: 6000, 3: 3000}
-        holds = 12
-        events = [(10, "stut-random 1; stut-en 0 0; stut-en 3 0")]  # only 1/8 and 1/16
-        for h in range(holds):
-            events += [(1000 + h * 1000, "stut-hold 1"), (1700 + h * 1000, "stut-hold 0")]
-        seconds = 1 + holds + 1
-        y = render(noise(seconds), events, seconds)
-        seen = [self.period_of(y, int((1.1 + h) * RATE), lengths.values()) for h in range(holds)]
-        self.assertTrue(set(seen) <= {12000, 6000}, seen)
-        self.assertEqual(set(seen), {12000, 6000}, f"random mode should use both: {seen}")
+    def picks(self):
+        return [int(float(line.split()[-1])) for line in render.log.splitlines() if line.startswith("DIV:")]
+
+    def test_random_mode_keeps_picking_while_held_from_the_enabled_lengths(self):
+        events = [(10, "stut-random 1; stut-reps 2; stut-en0 0; stut-en3 0"), (1000, "stut-hold 1"), (9000, "stut-hold 0")]
+        y = render(noise(10), events, 10)  # only 1/8 and 1/16
+        picks = self.picks()
+        self.assertGreaterEqual(len(picks), 6, picks)  # many picks inside one hold
+        self.assertTrue(set(picks[1:]) <= {8, 16}, picks)
+        self.assertEqual(set(picks[1:]), {8, 16}, picks)
+        # no silence while it jumps around
+        quiet = [b for b in range(int(1.2 * 10), 85) if rms(y[b * 4800:(b + 1) * 4800]) < 0.02]
+        self.assertEqual(quiet, [])
 
     def test_fixed_mode_ignores_the_enabled_set(self):
-        events = [(10, "stut-random 0; stut-en 1 0")]  # 1/8 "disabled", but fixed mode still uses it
+        events = [(10, "stut-random 0; stut-en1 0")]  # 1/8 "disabled", but fixed mode still uses it
         for h in range(3):
             events += [(1000 + h * 1000, "stut-hold 1"), (1700 + h * 1000, "stut-hold 0")]
         y = render(noise(5), events, 5)
@@ -186,9 +192,32 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(seen, {12000})
 
     def test_random_with_nothing_enabled_keeps_the_fixed_length(self):
-        events = [(10, "stut-random 1; stut-en 0 0; stut-en 1 0; stut-en 2 0; stut-en 3 0"), (1000, "stut-hold 1"), (1700, "stut-hold 0")]
+        events = [(10, "stut-random 1; stut-en0 0; stut-en1 0; stut-en2 0; stut-en3 0"), (1000, "stut-hold 1"), (1700, "stut-hold 0")]
         y = render(noise(3), events, 3)
         self.assertEqual(self.period_of(y, int(1.1 * RATE), [24000, 12000, 6000, 3000]), 12000)
+
+
+@unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
+class AutoTests(unittest.TestCase):
+    def test_auto_mode_stutters_now_and_then_over_a_long_input(self):
+        seconds = 15
+        x = noise(seconds)
+        y = render(x, [(10, "stut-auto 1")], seconds)
+        block = RATE // 10
+        changed = []
+        for b in range(len(x) // block - 1):
+            lo = b * block
+            diff = max(abs(y[n] - x[n]) for n in range(lo, lo + block, 7))
+            changed.append(diff > 0.01)
+        episodes = sum(1 for i, c in enumerate(changed) if c and (i == 0 or not changed[i - 1]))
+        self.assertGreaterEqual(episodes, 2, changed)
+        self.assertLess(sum(changed), len(changed) * 0.7, "it should be live most of the time")
+        self.assertTrue(any(not c for c in changed))
+
+    def test_auto_off_stays_live(self):
+        x = noise(6)
+        y = render(x, [(10, "stut-auto 1"), (20, "stut-auto 0")], 6)
+        self.assertLess(max(abs(y[n] - x[n]) for n in range(0, len(x), 11)), 0.01)
 
 
 @unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")

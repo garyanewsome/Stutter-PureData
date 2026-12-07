@@ -11,7 +11,7 @@ Greenwood gets in Max/MSP. See NOTES.md for the research and decisions.
    Keep `stutter_core.pd` in the same folder.
 3. Send it MIDI notes (a held note repeats) or click the Hold toggle.
    BPM and the slice length are the number box and the row of four boxes.
-   Turn on Random length and pick which lengths it may use.
+   Turn on Random length and pick which lengths it may use: while a note is held it keeps jumping between them. Max repeats sets how long it stays on one. Auto makes stutters happen on their own at random times (no note needed). The two number boxes show the length it chose.
    The slider is how much live signal stays under the repeat (0 = muted).
 
 Not done yet: following the DAW tempo (BPM is set by hand), reverse/pitched

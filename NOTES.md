@@ -69,8 +69,15 @@ A separate `TapeEcho:` idea could later become a second stage after the stutter.
   patch with MIDI trigger and controls). Verified offline with 10 tests: slice content,
   length for each note value and tempo, no clicks at the seams, dry returns on release,
   dry level, random and fixed modes. NOT yet heard by ear or opened in plugdata's GUI.
-- Random mode: each hold picks a length from the enabled ones; falls back to the fixed
-  length if none is enabled. Random picks use Pd's `[random]`, so they can't be repeated.
+- Random mode (rebuilt 2026-12-06 after the first plugdata trial: a hold stuck on one length):
+  the input is always recorded into a 9 s delay line; every pick replays the newest slice of
+  the chosen length. While held, random mode re-picks after a random 1..max-repeats repeats
+  (nothing between picks). Falls back to the fixed length if none is enabled.
+- Auto toggle: no held note needed. Waits 0.5-4 s, "holds" 0.4-1.9 s with random re-picks,
+  releases, repeats. Meant for a long solo with stutters at random times.
+- Screen readouts show the length (ms) and 1/N it chose, for checking what you hear.
+- A fixed-length hold longer than 9 s wears out its slice (delay line size).
+- Decided 2026-12-06: no audio-file input; record the track, add the effect, bounce to a new track. Random picks use Pd's `[random]`, so they can't be repeated.
 - Not done: follow DAW tempo (`[playhead]`), measuring the pedal recordings.
 - Design choice to revisit by ear: the slice is the last N ms *before* the trigger, and
   the loop starts at once with a 4 ms fade in. The pedal may differ (needs the recording).
