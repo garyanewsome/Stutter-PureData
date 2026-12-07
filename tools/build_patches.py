@@ -183,7 +183,7 @@ def core() -> Patch:
     # the sample for slice position phi was heard (elapsed + Ls*(1-phi)) ms ago, which
     # is Ls * (repeats finished so far + 1). Rounding the repeat count keeps the ramp's
     # float error from reaching the delay time.
-    p.obj("where", 400, 520, "expr~ $v2*(floor($v3/$v2-$v1+0.5)+1)")
+    p.obj("where", 400, 520, "expr~ $v2*(floor($v3/max($v2,1)-$v1+0.5)+1)")
     p.obj("read", 400, 560, "delread4~ stut_buf")
     p.connect("rphase", 0, "where", 0)
     p.connect("ls_sig", 0, "where", 1)
@@ -273,7 +273,7 @@ def core() -> Patch:
 def wrapper() -> Patch:
     """What you open in plugdata: audio in and out, a MIDI note as the trigger
     (held note = repeating), and the controls."""
-    p = Patch("stutter", (560, 420))
+    p = Patch("stutter", (620, 560))
     p.comment("title", 20, 10, "STUTTER (working name): hold a MIDI note to repeat the last slice")
 
     p.obj("adc", 20, 330, "adc~ 1")
@@ -284,12 +284,12 @@ def wrapper() -> Patch:
     p.connect("fx", 0, "dac", 1)
 
     # a held MIDI note repeats; note-off releases
-    p.obj("notein", 300, 50, "notein")
-    p.obj("vel_on", 300, 80, "> 0")
-    p.obj("hold_send", 300, 110, "s stut-hold")
+    p.obj("notein", 300, 400, "notein")
+    p.obj("vel_on", 300, 430, "> 0")
+    p.obj("hold_send", 300, 460, "s stut-hold")
     p.connect("notein", 1, "vel_on")
     p.connect("vel_on", 0, "hold_send")
-    p.comment("midi_note", 300, 140, "Any MIDI note works as the trigger. Automate the Hold toggle instead if you prefer.")
+    p.comment("midi_note", 300, 490, "Any MIDI note works as the trigger. Automate the Hold toggle instead if you prefer.")
 
     # hold toggle (also what automation can click)
     p.comment("hold_l", 20, 40, "Hold")
@@ -316,8 +316,8 @@ def wrapper() -> Patch:
     p.raw("reps", "#X obj 200 190 nbx 3 20 1 8 0 1 stut-reps empty empty 0 -8 0 14 -262144 -1 -1 4 256;")
 
     p.comment("len_l", 300, 290, "Now playing: length (ms)  and  1/N")
-    p.raw("len_show", "#X obj 300 310 nbx 6 20 -1e+37 1e+37 0 0 empty empty stut-len-out 0 -8 0 14 -262144 -1 -1 0 256;")
-    p.raw("div_show", "#X obj 400 310 nbx 3 20 -1e+37 1e+37 0 0 empty empty stut-div-out 0 -8 0 14 -262144 -1 -1 0 256;")
+    p.raw("len_show", "#X obj 300 310 nbx 6 20 -1e+37 1e+37 0 0 empty stut-len-out empty 0 -8 0 14 -262144 -1 -1 0 256;")
+    p.raw("div_show", "#X obj 400 310 nbx 3 20 -1e+37 1e+37 0 0 empty stut-div-out empty 0 -8 0 14 -262144 -1 -1 0 256;")
 
     p.comment("auto_l", 200, 40, "Auto: random stutters on their own")
     p.raw("auto", "#X obj 200 60 tgl 25 0 stut-auto empty empty 17 7 0 10 -262144 -1 -1 0 1;")

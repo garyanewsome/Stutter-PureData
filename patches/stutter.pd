@@ -1,12 +1,12 @@
-#N canvas 0 50 560 420 12;
+#N canvas 0 50 620 560 12;
 #X text 20 10 STUTTER (working name): hold a MIDI note to repeat the last slice;
 #X obj 20 330 adc~ 1;
 #X obj 20 360 stutter_core;
 #X obj 20 390 dac~ 1 2;
-#X obj 300 50 notein;
-#X obj 300 80 > 0;
-#X obj 300 110 s stut-hold;
-#X text 300 140 Any MIDI note works as the trigger. Automate the Hold toggle instead if you prefer.;
+#X obj 300 400 notein;
+#X obj 300 430 > 0;
+#X obj 300 460 s stut-hold;
+#X text 300 490 Any MIDI note works as the trigger. Automate the Hold toggle instead if you prefer.;
 #X text 20 40 Hold;
 #X obj 20 60 tgl 25 0 stut-hold empty empty 17 7 0 10 -262144 -1 -1 0 1;
 #X text 90 40 BPM;
@@ -25,8 +25,8 @@
 #X text 200 170 Max repeats before random re-picks;
 #X obj 200 190 nbx 3 20 1 8 0 1 stut-reps empty empty 0 -8 0 14 -262144 -1 -1 4 256;
 #X text 300 290 Now playing: length (ms)  and  1/N;
-#X obj 300 310 nbx 6 20 -1e+37 1e+37 0 0 empty empty stut-len-out 0 -8 0 14 -262144 -1 -1 0 256;
-#X obj 400 310 nbx 3 20 -1e+37 1e+37 0 0 empty empty stut-div-out 0 -8 0 14 -262144 -1 -1 0 256;
+#X obj 300 310 nbx 6 20 -1e+37 1e+37 0 0 empty stut-len-out empty 0 -8 0 14 -262144 -1 -1 0 256;
+#X obj 400 310 nbx 3 20 -1e+37 1e+37 0 0 empty stut-div-out empty 0 -8 0 14 -262144 -1 -1 0 256;
 #X text 200 40 Auto: random stutters on their own;
 #X obj 200 60 tgl 25 0 stut-auto empty empty 17 7 0 10 -262144 -1 -1 0 1;
 #X text 300 200 Live signal while repeating (0 = muted);
