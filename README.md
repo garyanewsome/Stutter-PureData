@@ -1,0 +1,31 @@
+# Stutter (working name)
+
+A buffer stutter in Pure Data: it records the input all the time, and while a
+MIDI note is held it repeats the last slice (1/4 to 1/32 note at a set BPM),
+then drops back to the live signal on release. Inspired by the effect Jonny
+Greenwood gets in Max/MSP. See NOTES.md for the research and decisions.
+
+## Use it
+1. Install plugdata (`brew install --cask plugdata`, asks for your password).
+2. In plugdata (standalone or as a plugin in your DAW) open `patches/stutter.pd`.
+   Keep `stutter_core.pd` in the same folder.
+3. Send it MIDI notes (a held note repeats) or click the Hold toggle.
+   BPM and the slice length are the number box and the row of four boxes.
+   Turn on Random length and pick which lengths it may use.
+   The slider is how much live signal stays under the repeat (0 = muted).
+
+Not done yet: following the DAW tempo (BPM is set by hand), reverse/pitched
+repeats, volume trigger. Not yet compared against the pedal.
+
+## How it works
+`stutter_core.pd` is a delay line that feeds itself. While holding, the line's
+input switches from the live signal to its own output read back one slice
+length ago, so the last slice loops exactly. A short fade (4 ms) at each end
+of the slice stops clicks at the loop point. Everything is controlled by
+`[receive]` names (listed at the top of `tools/build_patches.py`).
+
+## Build and test
+The .pd files are written by `python3 tools/build_patches.py` (cables are made
+by name, not by counting boxes). The tests render the patch offline through
+Pd's batch mode (`brew install --cask pd`) and check the output sample by
+sample: `python3 tests/test_core.py`.
