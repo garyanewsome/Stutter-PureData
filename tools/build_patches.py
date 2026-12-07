@@ -15,6 +15,8 @@ arrives by [receive]:
   stut-auto  1 = stutter on its own at random times (needs no held note)
   stut-reps  most repeats before random mode picks again
   stut-en0 .. stut-en3  1/0: may random mode pick 1/4, 1/8, 1/16, 1/32
+  stut-rev   1 = repeats play backwards (default 0)
+  stut-pitch semitones -12..12, repeat playback rate 2^(st/12) (default 0)
 Sends out, for display: stut-len-out (slice ms) and stut-div-out (1/N).
 """
 
@@ -179,15 +181,44 @@ def core() -> Patch:
     p.connect("t_out", 4, "elapsed_msg")
     p.connect("elapsed_msg", 0, "elapsed")
 
+    # ---- extra modes: reverse and pitch (read when a repeat is picked) --------------------
+    # stut-rev 1 = repeats play backwards; stut-pitch = semitones (-12..12). Both are
+    # latched at each pick, so changing them never jumps in the middle of a repeat.
+    p.obj("r_rev", 1400, 50, "r stut-rev")
+    p.obj("rev_fwd", 1400, 80, "expr 1-($f1>0)")
+    p.obj("f_fwd", 1400, 110, "f 1")
+    p.obj("fwd_sig", 1400, 140, "sig~")
+    p.connect("r_rev", 0, "rev_fwd")
+    p.connect("rev_fwd", 0, "f_fwd", 1)
+    p.connect("f_fwd", 0, "fwd_sig")
+    p.obj("r_pitch", 1500, 50, "r stut-pitch")
+    p.obj("pitch_ratio", 1500, 80, "expr pow(2,$f1/12)")
+    p.obj("f_ratio", 1500, 110, "f 1")
+    p.obj("ratio_sig", 1500, 140, "sig~")
+    p.connect("r_pitch", 0, "pitch_ratio")
+    p.connect("pitch_ratio", 0, "f_ratio", 1)
+    p.connect("f_ratio", 0, "ratio_sig")
+    p.obj("latch_b", 1450, 20, "b")  # fired by every pick (t_out outlet 0)
+    p.connect("t_out", 0, "latch_b")
+    p.connect("latch_b", 0, "f_fwd")
+    p.connect("latch_b", 0, "f_ratio")
+
     # ---- playback ----------------------------------------------------------------------
     # the sample for slice position phi was heard (elapsed + Ls*(1-phi)) ms ago, which
     # is Ls * (repeats finished so far + 1). Rounding the repeat count keeps the ramp's
     # float error from reaching the delay time.
-    p.obj("where", 400, 520, "expr~ $v2*(floor($v3/max($v2,1)-$v1+0.5)+1)")
+    # With k = repeats finished, phi = position in the repeat, Ls = repeat length,
+    # fwd = 1 forward / 0 reverse, r = playback rate (pitch ratio), the delay is
+    #   Ls * (k + phi + r * (fwd*(1-phi) + (1-fwd)*phi))
+    # r = 1, fwd = 1 gives Ls*(k+1) as before. Forward: the read point moves at rate r
+    # through a source window Ls*r long; reverse: at rate -r through the same window.
+    p.obj("where", 400, 520, "expr~ $v2*(floor($v3/max($v2,1)-$v1+0.5)+$v1+$v5*($v4*(1-$v1)+(1-$v4)*$v1))")
     p.obj("read", 400, 560, "delread4~ stut_buf")
     p.connect("rphase", 0, "where", 0)
     p.connect("ls_sig", 0, "where", 1)
     p.connect("elapsed", 0, "where", 2)
+    p.connect("fwd_sig", 0, "where", 3)
+    p.connect("ratio_sig", 0, "where", 4)
     p.connect("where", 0, "read")
     p.obj("win", 560, 520, "expr~ min(1,$v1*$v2)*min(1,(1-$v1)*$v2)")
     p.connect("rphase", 0, "win", 0)
