@@ -14,14 +14,16 @@ Greenwood gets in Max/MSP. See NOTES.md for the research and decisions.
    Turn on Random length and pick which lengths it may use: while a note is held it keeps jumping between them. Max repeats sets how long it stays on one. Auto makes stutters happen on their own at random times (no note needed). The two number boxes show the length it chose.
    The slider is how much live signal stays under the repeat (0 = muted).
 
-Not done yet: following the DAW tempo (BPM is set by hand), reverse/pitched
+   Follow DAW tempo (plugin only): turn it on and the slice length uses the host's BPM (plugdata's `[playhead]`). The "BPM in use" box shows what the effect is using. If the host reports no tempo (standalone, or 0) it uses the manual BPM box. Keep `stutter_tempo.pd` next to the others.
+
+Not done yet: reverse/pitched
 repeats, volume trigger. Not yet compared against the pedal.
 
 ## How it works
 `stutter_core.pd` is a delay line that feeds itself. While holding, the line's
 input switches from the live signal to its own output read back one slice
 length ago, so the last slice loops exactly. A short fade (4 ms) at each end
-of the slice stops clicks at the loop point. Everything is controlled by
+of the slice stops clicks at the loop point. `stutter_tempo.pd` picks the BPM (host or manual) and is the only sender of `stut-bpm`. Everything is controlled by
 `[receive]` names (listed at the top of `tools/build_patches.py`).
 
 ## Build and test

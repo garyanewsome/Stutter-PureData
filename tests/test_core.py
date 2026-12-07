@@ -224,14 +224,78 @@ class AutoTests(unittest.TestCase):
 class WrapperTests(unittest.TestCase):
     def test_the_plugdata_patch_opens_without_errors(self):
         """Opens stutter.pd with no sound card and checks Pd reports no broken boxes."""
+        stubs = playhead_stub_dir()
         result = subprocess.run(
             [PD, "-stderr", "-nogui", "-noaudio", "-batch", "-r", str(RATE), "-path", str(ROOT / "patches"),
-             "-send", "pd quit", "-open", str(ROOT / "patches" / "stutter.pd")],
+             "-path", str(stubs), "-send", "pd quit", "-open", str(ROOT / "patches" / "stutter.pd")],
             capture_output=True, timeout=60, text=True,
         )
         log = result.stdout + result.stderr
         for problem in ("couldn't create", "error", "failed", "bad "):
             self.assertNotIn(problem, log.lower(), log)
+
+
+def playhead_stub_dir():
+    """Vanilla Pd has no [playhead] (it is a plugdata object, plugin builds only), so the tests
+    put a stand-in on the path: same nine outlets, fed by `; __playhead <name> <value>`."""
+    d = Path(tempfile.mkdtemp())
+    p = Patch("playhead", (500, 200))
+    p.obj("r", 20, 20, "r __playhead")
+    p.obj("route", 20, 50, "route playing recording looping edittime framerate bpm lastbar timesig position")
+    p.connect("r", 0, "route")
+    for i in range(9):
+        p.obj(f"o{i}", 20 + i * 40, 90, "outlet")
+        p.connect("route", i, f"o{i}")
+    p.write(d / "playhead.pd")
+    return d
+
+
+def run_tempo(steps):
+    """Runs stutter_tempo.pd with the stand-in [playhead]. `steps` is [(ms, "receiver value"), ...];
+    returns the BPM values stut-bpm carried, in order."""
+    h = Patch("tempo_harness", (500, 400))
+    h.obj("t", 20, 20, "stutter_tempo")
+    h.obj("lb", 200, 20, "loadbang")
+    h.obj("r", 200, 300, "r stut-bpm")
+    h.obj("pr", 200, 330, "print BPM")
+    h.connect("r", 0, "pr")
+    for n, (ms, text) in enumerate(list(steps) + [(max(m for m, _ in steps) + 100, "pd quit")]):
+        h.obj(f"d{n}", 300, 20 + n * 30, f"del {int(ms)}")
+        h.msg(f"m{n}", 400, 20 + n * 30, f"; {text}")
+        h.connect("lb", 0, f"d{n}")
+        h.connect(f"d{n}", 0, f"m{n}")
+    work = Path(tempfile.mkdtemp())
+    h.write(work / "h.pd")
+    result = subprocess.run(
+        [PD, "-stderr", "-nogui", "-noaudio", "-batch", "-path", str(ROOT / "patches"),
+         "-path", str(playhead_stub_dir()), "-open", str(work / "h.pd")],
+        capture_output=True, timeout=60, text=True)
+    log = result.stdout + result.stderr
+    assert "couldn't create" not in log, log
+    return [float(line.split(":")[1]) for line in log.splitlines() if line.startswith("BPM:")]
+
+
+@unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
+class TempoTests(unittest.TestCase):
+    def test_manual_bpm_is_used_while_follow_is_off(self):
+        self.assertEqual(run_tempo([(10, "stut-bpm-manual 100"), (20, "__playhead bpm 90")]),
+                         [100, 100])  # the host change re-sends the manual value, harmlessly
+
+    def test_follow_on_uses_the_host_tempo_and_tracks_changes(self):
+        got = run_tempo([(10, "stut-bpm-manual 100"), (20, "stut-follow 1"), (30, "__playhead bpm 90"),
+                         (40, "__playhead bpm 140.5")])
+        self.assertEqual(got, [100, 100, 90, 140.5])
+
+    def test_follow_off_returns_to_the_manual_bpm(self):
+        got = run_tempo([(10, "stut-bpm-manual 100"), (20, "__playhead bpm 90"), (30, "stut-follow 1"),
+                         (40, "stut-follow 0")])
+        self.assertEqual(got, [100, 100, 90, 100])
+
+    def test_no_host_tempo_falls_back_to_manual_and_manual_edits_are_ignored_while_following(self):
+        got = run_tempo([(10, "stut-bpm-manual 100"), (20, "stut-follow 1"), (30, "__playhead bpm 0"),
+                         (40, "stut-bpm-manual 110"), (50, "__playhead bpm 80"), (60, "stut-bpm-manual 120"),
+                         (70, "__playhead bpm 0")])
+        self.assertEqual(got, [100, 100, 100, 110, 80, 80, 120])
 
 
 if __name__ == "__main__":

@@ -33,8 +33,7 @@ same maker's larger pedal.
 - hvcc: exports a subset of Pd to C++/VST3/CLAP (no AU or AAX listed). Compiler
   GPLv3, static runtime ISC. Check terms before any closed-source release.
 - libpd: BSD library for embedding Pd; no plugin or UI of its own.
-- Tempo: plugdata `[playhead]`, plugin version only (from third-party doc mirrors;
-  verify outlets in the installed version).
+- Tempo: plugdata `[playhead]`, plugin version only; outlets verified from plugdata's source (see Status).
 
 ## Open questions
 - Does hvcc support the buffer objects we need? Only matters for export.
@@ -78,6 +77,7 @@ A separate `TapeEcho:` idea could later become a second stage after the stutter.
 - Screen readouts show the length (ms) and 1/N it chose, for checking what you hear.
 - A fixed-length hold longer than 9 s wears out its slice (delay line size).
 - Decided 2026-12-06: no audio-file input; record the track, add the effect, bounce to a new track. Random picks use Pd's `[random]`, so they can't be repeated.
-- Not done: follow DAW tempo (`[playhead]`), measuring the pedal recordings.
+- Follow DAW tempo (added 2026-12-06): `stutter_tempo.pd` holds `[playhead]` and chooses stut-bpm (host BPM if Follow is on and BPM > 0, else the manual box). Outlets read from plugdata's own source (Resources/Patches/playhead.pd, same in v0.9.3-2 and main): 0 playing, 1 recording, 2 looping, 3 edittime, 4 framerate, 5 bpm, 6 lastbar, 7 timesig, 8 position; BPM is outlet 5 (float). Offline tests use a stand-in [playhead] fed by `; __playhead bpm N`, so the logic is tested but NOT the real object. Unverified (needs a DAW): that plugdata 0.9.3 really outputs bpm on load/when it changes (if only on change, switching Follow on before the host sends one uses manual until it does), what standalone sends (assumed nothing or 0), and the exact outlet-5 number in the installed build.
+- Not done: measuring the pedal recordings.
 - Design choice to revisit by ear: the slice is the last N ms *before* the trigger, and
   the loop starts at once with a 4 ms fade in. The pedal may differ (needs the recording).

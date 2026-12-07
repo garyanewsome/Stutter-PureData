@@ -9,8 +9,8 @@
 #X text 300 490 Any MIDI note works as the trigger. Automate the Hold toggle instead if you prefer.;
 #X text 20 40 Hold;
 #X obj 20 60 tgl 25 0 stut-hold empty empty 17 7 0 10 -262144 -1 -1 0 1;
-#X text 90 40 BPM;
-#X obj 90 60 nbx 5 20 40 240 0 1 stut-bpm empty empty 0 -8 0 14 -262144 -1 -1 120 256;
+#X text 90 40 BPM (manual);
+#X obj 90 60 nbx 5 20 40 240 0 1 stut-bpm-manual empty empty 0 -8 0 14 -262144 -1 -1 120 256;
 #X text 20 110 Slice: 1/4  1/8  1/16  1/32;
 #X obj 20 130 hradio 25 1 1 4 empty empty empty 0 -8 0 10 -262144 -1 -1 1;
 #X obj 20 165 expr 4*pow(2 \,\$f1);
@@ -27,6 +27,12 @@
 #X text 300 290 Now playing: length (ms)  and  1/N;
 #X obj 300 310 nbx 6 20 -1e+37 1e+37 0 0 empty stut-len-out empty 0 -8 0 14 -262144 -1 -1 0 256;
 #X obj 400 310 nbx 3 20 -1e+37 1e+37 0 0 empty stut-div-out empty 0 -8 0 14 -262144 -1 -1 0 256;
+#X obj 20 450 stutter_tempo;
+#X text 440 40 Follow DAW tempo;
+#X obj 440 60 tgl 25 0 stut-follow empty empty 17 7 0 10 -262144 -1 -1 0 1;
+#X text 440 100 BPM in use;
+#X obj 440 120 nbx 5 20 -1e+37 1e+37 0 0 empty stut-bpm empty 0 -8 0 14 -262144 -1 -1 120 256;
+#X text 440 160 Plugin only. Standalone or no host tempo: the manual BPM is used.;
 #X text 200 40 Auto: random stutters on their own;
 #X obj 200 60 tgl 25 0 stut-auto empty empty 17 7 0 10 -262144 -1 -1 0 1;
 #X text 300 200 Live signal while repeating (0 = muted);
