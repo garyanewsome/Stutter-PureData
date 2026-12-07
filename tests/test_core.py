@@ -57,6 +57,9 @@ def render(source, events, seconds, patch="stutter_core", setup=""):
     h.obj("rdiv", 200, 300, "r stut-div-out")
     h.obj("pdiv", 200, 330, "print DIV")
     h.connect("rdiv", 0, "pdiv")
+    h.obj("rpit", 200, 360, "r stut-pitch-out")
+    h.obj("ppit", 200, 390, "print PITCH")
+    h.connect("rpit", 0, "ppit")
     h.msg("setup", 200, 50, f"; pd dsp 1; stut-bpm 120; stut-div 8; stut-dry 0; stut-reps 4 {setup}")
     h.msg("open_out", 200, 100, f"open -bytes 2 {work}/out.wav")
     h.msg("start_out", 200, 130, "start")
@@ -197,6 +200,153 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.period_of(y, int(1.1 * RATE), [24000, 12000, 6000, 3000]), 12000)
 
 
+def crossings_per_second(y, lo, hi):
+    ups = sum(1 for n in range(lo, hi) if y[n - 1] < 0 <= y[n])
+    return ups * RATE / (hi - lo)
+
+
+@unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
+class ExtraModeTests(unittest.TestCase):
+    """Reverse and pitched repeats (both default off; the other tests cover that)."""
+
+    LENGTH = 12000  # 1/8 note at 120 BPM
+
+    def held(self, source, setup):
+        return render(source, [(10, setup), (1000, "stut-hold 1"), (2000, "stut-hold 0")], 3.0)
+
+    def best_start(self, y, expected, span):
+        """The hold start (sample) at which expected(t0, j) best explains y[t0 + j]."""
+        best = None
+        for t0 in range(RATE - 200, RATE + 200):
+            error = rms([y[t0 + j] - expected(t0, j) for j in span])
+            if best is None or error < best[0]:
+                best = (error, t0)
+        return best
+
+    def test_reverse_plays_the_slice_backwards_and_loops_at_the_slice_length(self):
+        x = noise(3.0)
+        y = self.held(x, "stut-rev 1")
+        L = self.LENGTH
+        gap = max(abs(y[n] - y[n + L]) for n in range(int(1.05 * RATE), int(1.5 * RATE)))
+        self.assertLess(gap, 0.01)
+        ratio = (L * 1000 / RATE) / 4
+        # repeat 2 (j past the first slice) so the first repeat's start-up doesn't matter
+        error, t0 = self.best_start(
+            y, lambda t0, j: x[t0 - (j % L)] * window((j % L) / L, ratio), range(L + 600, 2 * L - 600, 7))
+        self.assertLess(error, 0.02, f"best start {t0}")
+        self.assertLess(abs(t0 - RATE), 130)
+
+    def test_reverse_has_no_clicks_and_returns_to_live(self):
+        sine = [0.5 * math.sin(2 * math.pi * 220 * n / RATE) for n in range(3 * RATE)]
+        y = self.held(sine, "stut-rev 1")
+        steepest_input = max(abs(sine[n] - sine[n - 1]) for n in range(1, len(sine)))
+        steepest = max(abs(y[n] - y[n - 1]) for n in range(int(0.9 * RATE), int(2.2 * RATE)))
+        self.assertLess(steepest, steepest_input * 1.5)
+        x = noise(3.0)
+        y = self.held(x, "stut-rev 1")
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(int(2.05 * RATE), int(2.9 * RATE))), 0.001)
+
+    def test_pitch_shifts_the_repeat_frequency_by_the_expected_ratio(self):
+        sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
+        for semitones in (-24, -12, -5, 0, 7, 12, 24):
+            y = self.held(sine, f"stut-pitch {semitones}")
+            got = crossings_per_second(y, int(1.1 * RATE), int(1.9 * RATE))
+            want = 440 * 2 ** (semitones / 12)
+            self.assertLess(abs(got / want - 1), 0.015, f"{semitones} st: {got:.1f} Hz vs {want:.1f}")
+
+    def test_pitched_repeat_keeps_the_slice_length_and_reads_a_window_of_length_times_rate(self):
+        x = noise(3.0)
+        y = self.held(x, "stut-pitch 12")  # rate 2: reads the newest 500 ms, plays it in 250
+        L = self.LENGTH
+        gap = max(abs(y[n] - y[n + L]) for n in range(int(1.05 * RATE), int(1.5 * RATE)))
+        self.assertLess(gap, 0.01)
+        ratio = (L * 1000 / RATE) / 4
+        error, t0 = self.best_start(
+            y, lambda t0, j: x[t0 - 2 * L + 2 * (j % L)] * window((j % L) / L, ratio), range(L + 600, 2 * L - 600, 7))
+        self.assertLess(error, 0.02, f"best start {t0}")
+
+    def pitch_picks(self):
+        return [int(float(line.split()[-1])) for line in render.log.splitlines() if line.startswith("PITCH:")]
+
+    def test_octave_jumps_double_and_halve_the_frequency(self):
+        sine = [0.5 * math.sin(2 * math.pi * 330 * n / RATE) for n in range(3 * RATE)]
+        base = crossings_per_second(self.held(sine, "stut-pitch 0"), int(1.1 * RATE), int(1.9 * RATE))
+        for semitones, factor in ((12, 2), (-12, 0.5), (24, 4), (-24, 0.25)):
+            got = crossings_per_second(self.held(sine, f"stut-pitch {semitones}"), int(1.1 * RATE), int(1.9 * RATE))
+            self.assertLess(abs(got / (base * factor) - 1), 0.015, f"{semitones}: {got} vs {base}")
+
+    def test_random_pitch_picks_only_enabled_octave_steps(self):
+        setup = "stut-random 1; stut-reps 2; stut-rpitch 1; stut-pen0 0; stut-pen2 0; stut-pen4 0"  # -12 and +12 only
+        events = [(10, setup), (1000, "stut-hold 1"), (9000, "stut-hold 0")]
+        render(noise(10), events, 10)
+        picks = self.pitch_picks()
+        self.assertGreaterEqual(len(picks), 6, picks)
+        held = [p for p in picks if p != 0]  # (the 0 is the manual value announced when random is switched on)
+        self.assertTrue(set(held) <= {-12, 12}, picks)
+        self.assertEqual(set(held), {-12, 12}, picks)
+
+    def test_random_pitch_plays_the_picked_pitch(self):
+        sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
+        y = self.held(sine, "stut-rpitch 1; stut-pen0 0; stut-pen1 0; stut-pen2 0; stut-pen4 0")  # only +12
+        got = crossings_per_second(y, int(1.1 * RATE), int(1.9 * RATE))
+        self.assertLess(abs(got / 880 - 1), 0.015, got)
+
+    def test_random_pitch_off_keeps_the_manual_pitch_and_turning_it_off_restores_it(self):
+        sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
+        y = self.held(sine, "stut-pitch -12; stut-rpitch 1; stut-rpitch 0")
+        got = crossings_per_second(y, int(1.1 * RATE), int(1.9 * RATE))
+        self.assertLess(abs(got / 220 - 1), 0.015, got)
+
+    def test_reverse_and_pitch_together(self):
+        sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
+        y = self.held(sine, "stut-rev 1; stut-pitch 7")
+        got = crossings_per_second(y, int(1.1 * RATE), int(1.9 * RATE))
+        self.assertLess(abs(got / (440 * 2 ** (7 / 12)) - 1), 0.015, got)
+
+
+@unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
+class ThresholdTests(unittest.TestCase):
+    """Volume-threshold trigger: quiet noise, then a loud burst."""
+
+    def source(self, burst_end, seconds=4.0):
+        rng = random.Random(3)
+        x = []
+        for n in range(int(seconds * RATE)):
+            loud = RATE <= n < int(burst_end * RATE)
+            x.append(rng.uniform(-0.5, 0.5) if loud else rng.uniform(-0.02, 0.02))
+        return x
+
+    def test_a_loud_burst_starts_a_hold_and_it_releases_when_the_level_falls(self):
+        x = self.source(1.3)
+        y = render(x, [(10, "stut-thron 1; stut-thr -25")], 4.0)
+        # while the burst is playing the output is the repeated (quiet) lead-in, not the burst
+        self.assertLess(rms(y[int(1.03 * RATE):int(1.12 * RATE)]), 0.04)
+        self.assertGreater(rms(x[int(1.03 * RATE):int(1.12 * RATE)]), 0.2)
+        # it started promptly: the burst's loud body is gone from the output by 1.03 s
+        self.assertLess(max(abs(v) for v in y[int(1.05 * RATE):int(1.25 * RATE)]), 0.1)
+        # and after the burst (plus the 150 ms release time) the live signal is back
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(int(1.7 * RATE), int(3.9 * RATE))), 0.001)
+
+    def test_max_duration_ends_a_hold_and_it_does_not_retrigger_until_the_level_falls(self):
+        x = self.source(3.5)  # loud from 1.0 to 3.5 s
+        y = render(x, [(10, "stut-thron 1; stut-thr -25; stut-thrmax 500")], 4.0)
+        self.assertLess(rms(y[int(1.03 * RATE):int(1.3 * RATE)]), 0.04)  # holding
+        # released after ~0.5 s: live (loud) again, and it stays live while still loud
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(int(1.7 * RATE), int(3.4 * RATE))), 0.001)
+
+    def test_off_by_default_and_when_below_the_threshold(self):
+        x = self.source(1.3)
+        y = render(x, [], 4.0)
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(0, len(x), 5)), 0.001)
+        y = render(x, [(10, "stut-thron 1; stut-thr -3")], 4.0)  # burst RMS is about -11 dBFS
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(0, len(x), 5)), 0.001)
+
+    def test_switching_it_off_during_a_hold_releases_it(self):
+        x = self.source(3.5)
+        y = render(x, [(10, "stut-thron 1; stut-thr -25"), (1500, "stut-thron 0")], 4.0)
+        self.assertLess(max(abs(x[n] - y[n]) for n in range(int(1.7 * RATE), int(3.4 * RATE))), 0.001)
+
+
 @unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
 class AutoTests(unittest.TestCase):
     def test_auto_mode_stutters_now_and_then_over_a_long_input(self):
@@ -218,6 +368,17 @@ class AutoTests(unittest.TestCase):
         x = noise(6)
         y = render(x, [(10, "stut-auto 1"), (20, "stut-auto 0")], 6)
         self.assertLess(max(abs(y[n] - x[n]) for n in range(0, len(x), 11)), 0.01)
+
+
+@unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")
+class HoldOrTests(unittest.TestCase):
+    def test_a_held_note_survives_the_automatic_release(self):
+        x = noise(4)
+        events = [(1000, "stut-hold 1"), (1500, "stut-hold-auto 1"), (2000, "stut-hold-auto 0"), (3000, "stut-hold 0")]
+        y = render(x, events, 4)
+        # still stuttering at 2.5 s (the note is held), live again after 3.2 s
+        self.assertGreater(max(abs(y[n] - x[n]) for n in range(int(2.2 * RATE), int(2.9 * RATE), 5)), 0.05)
+        self.assertLess(max(abs(y[n] - x[n]) for n in range(int(3.2 * RATE), int(3.9 * RATE), 5)), 0.01)
 
 
 @unittest.skipUnless(os.path.exists(PD), "Pd isn't installed")

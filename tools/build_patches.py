@@ -5,7 +5,8 @@ committed because that is what plugdata opens.
 
 stutter_core.pd is the effect: a signal in, a signal out, and every control
 arrives by [receive]:
-  stut-hold  1 = repeat the last slice, 0 = back to the live signal
+  stut-hold  1 = repeat the last slice, 0 = back to the live signal (MIDI / Hold toggle)
+  stut-hold-auto  same, from Auto and the volume trigger; the stutter holds while either is 1
   stut-bpm   tempo for the slice length
   stut-div   slice length as a note value: 4 = 1/4 note, 8 = 1/8, 16, 32
   stut-dry   how much live signal stays while holding (0 = none)
@@ -15,6 +16,15 @@ arrives by [receive]:
   stut-auto  1 = stutter on its own at random times (needs no held note)
   stut-reps  most repeats before random mode picks again
   stut-en0 .. stut-en3  1/0: may random mode pick 1/4, 1/8, 1/16, 1/32
+  stut-rev   1 = repeats play backwards (default 0)
+  stut-thron 1 = volume trigger on: a hold starts when the input level crosses above
+             stut-thr (dBFS, RMS) and ends when it stays below for 150 ms or after
+             stut-thrmax ms (default off)
+  stut-pitch semitones -24..24, repeat playback rate 2^(st/12) (default 0)
+  stut-rpitch 1 = every pick also chooses a pitch at random from the enabled octave
+             steps (stut-pen0..4 = -24 -12 0 +12 +24, 1 = enabled, default all on);
+             0 = the manual stut-pitch (default off)
+Sends out also: stut-pitch-out (semitones now in use)
 Sends out, for display: stut-len-out (slice ms) and stut-div-out (1/N).
 
 stutter_tempo.pd decides which BPM the core gets (it is the only sender of
@@ -34,6 +44,10 @@ OUT = pathlib.Path(__file__).resolve().parent.parent / "patches"
 FADE_MS = 4  # fade at each end of the repeated slice, so the loop point doesn't click
 GATE_MS = 5  # how quickly hold on/off cross-fades
 BUFFER_MS = 3000
+THR_WIN = 256  # env~ window (samples) for the volume trigger
+THR_HOP = 128  # and how often it reports
+PITCH_STEPS = (-24, -12, 0, 12, 24)  # the octave steps random pitch can pick
+THR_REL_MS = 150  # input must stay below the threshold this long to release
 
 
 BUF_MS = 9000  # ms of input kept. A fixed-length hold longer than this wears out its slice
@@ -51,7 +65,23 @@ def core() -> Patch:
     p.connect("in", 0, "rec")
 
     # ---- the trigger -----------------------------------------------------------
-    p.obj("r_hold", 300, 50, "r stut-hold")
+    # held = (manual: MIDI note or Hold toggle, on stut-hold) OR (automatic: Auto and the
+    # volume trigger, on stut-hold-auto). Either one keeps the stutter going.
+    p.obj("r_man", 300, 20, "r stut-hold")
+    p.obj("r_aut", 400, 20, "r stut-hold-auto")
+    p.obj("t_man", 300, 35, "t f f")
+    p.obj("t_aut", 400, 35, "t f f")
+    p.obj("or_a", 300, 45, "expr ($f1>0)||($f2>0)")
+    p.obj("or_b", 400, 45, "expr ($f1>0)||($f2>0)")
+    p.obj("r_hold", 340, 50, "change")
+    p.connect("r_man", 0, "t_man")
+    p.connect("t_man", 1, "or_b", 1)
+    p.connect("t_man", 0, "or_a", 0)
+    p.connect("r_aut", 0, "t_aut")
+    p.connect("t_aut", 1, "or_a", 1)
+    p.connect("t_aut", 0, "or_b", 0)
+    p.connect("or_a", 0, "r_hold")
+    p.connect("or_b", 0, "r_hold")
     p.obj("t_hold", 300, 80, "t f f f")
     p.obj("sel1", 400, 110, "sel 1")
     p.obj("sel0", 340, 110, "sel 0")
@@ -185,15 +215,106 @@ def core() -> Patch:
     p.connect("t_out", 4, "elapsed_msg")
     p.connect("elapsed_msg", 0, "elapsed")
 
+    # ---- extra modes: reverse and pitch (read when a repeat is picked) --------------------
+    # stut-rev 1 = repeats play backwards; stut-pitch = semitones (-24..24). Both are
+    # latched at each pick, so changing them never jumps in the middle of a repeat.
+    p.obj("r_rev", 1400, 50, "r stut-rev")
+    p.obj("rev_fwd", 1400, 80, "expr 1-($f1>0)")
+    p.obj("f_fwd", 1400, 110, "f 1")
+    p.obj("fwd_sig", 1400, 140, "sig~")
+    p.connect("r_rev", 0, "rev_fwd")
+    p.connect("rev_fwd", 0, "f_fwd", 1)
+    p.connect("f_fwd", 0, "fwd_sig")
+    p.obj("pitch_ratio", 1500, 80, "expr pow(2,$f1/12)")
+    p.obj("f_ratio", 1500, 110, "f 1")
+    p.obj("ratio_sig", 1500, 140, "sig~")
+    p.connect("pitch_ratio", 0, "f_ratio", 1)
+    p.connect("f_ratio", 0, "ratio_sig")
+    p.obj("latch_b", 1450, 20, "b")  # fired by every pick (t_out outlet 0)
+    p.connect("t_out", 0, "latch_b")
+    p.obj("latch_t", 1450, 35, "t b b")  # first the random pitch pick, then the latch
+    p.connect("latch_b", 0, "latch_t")
+    p.connect("latch_t", 0, "f_fwd")
+    p.connect("latch_t", 0, "f_ratio")
+    # pitch in semitones arrives at pitch_in from the manual control or the random pick;
+    # it goes to the ratio and to the on-screen readout (stut-pitch-out)
+    p.obj("pitch_in", 1500, 60, "t f f")
+    p.obj("pitch_out", 1560, 80, "s stut-pitch-out")
+    p.connect("pitch_in", 0, "pitch_ratio")
+    p.connect("pitch_in", 1, "pitch_out")
+    # manual pitch (stut-pitch, semitones -24..24), blocked while random pitch is on
+    p.obj("r_pitch", 1500, 30, "r stut-pitch")
+    p.obj("f_man", 1500, 40, "f")
+    p.obj("man_gate", 1500, 50, "spigot 1")
+    p.connect("r_pitch", 0, "f_man", 1)
+    p.connect("r_pitch", 0, "man_gate", 0)
+    p.connect("man_gate", 0, "pitch_in")
+    # random pitch: stut-rpitch 1 = on each pick chooses from the enabled octave steps
+    # (stut-pen0..4 = -24 -12 0 +12 +24, 1 = enabled). Off again: the manual value returns.
+    p.obj("r_rpitch", 1700, 30, "r stut-rpitch")
+    p.obj("rp_t", 1700, 50, "t b f")
+    p.obj("rp_inv", 1700, 70, "expr 1-($f1>0)")
+    p.connect("r_rpitch", 0, "rp_t")
+    p.connect("rp_t", 1, "rp_inv")
+    p.connect("rp_inv", 0, "man_gate", 1)
+    p.connect("rp_t", 0, "f_man")  # bang-like: re-sends the stored manual pitch (passes only if random is off)
+    p.connect("f_man", 0, "man_gate")
+    p.obj("rp_gate", 1700, 130, "spigot")
+    p.msg("rp_tries", 1700, 150, "32")
+    p.obj("rp_until", 1700, 170, "until")
+    p.obj("rp_rand", 1700, 190, "random 5")
+    p.obj("rp_idx", 1700, 210, "t f f")
+    p.obj("rp_keep", 1780, 230, "f")
+    p.obj("rp_read", 1700, 230, "tabread stut_pen")
+    p.obj("rp_ok", 1700, 250, "sel 1")
+    p.obj("rp_okt", 1700, 270, "t b b")
+    p.obj("rp_pick", 1700, 290, "sel 0 1 2 3 4")
+    p.connect("latch_t", 1, "rp_gate")
+    p.connect("r_rpitch", 0, "rp_gate", 1)
+    p.connect("rp_gate", 0, "rp_tries")
+    p.connect("rp_tries", 0, "rp_until")
+    p.connect("rp_until", 0, "rp_rand")
+    p.connect("rp_rand", 0, "rp_idx")
+    p.connect("rp_idx", 1, "rp_keep", 1)
+    p.connect("rp_idx", 0, "rp_read")
+    p.connect("rp_read", 0, "rp_ok")
+    p.connect("rp_ok", 0, "rp_okt")
+    p.connect("rp_okt", 1, "rp_until", 1)
+    p.connect("rp_okt", 0, "rp_keep")
+    p.connect("rp_keep", 0, "rp_pick")
+    for i, st in enumerate(PITCH_STEPS):
+        p.msg(f"rp_as{i}", 1700 + i * 40, 320, str(st))
+        p.connect("rp_pick", i, f"rp_as{i}")
+        p.connect(f"rp_as{i}", 0, "pitch_in")
+    p.obj("pen_table", 1900, 30, f"table stut_pen {len(PITCH_STEPS)}")
+    p.obj("pen_write", 1900, 330, "tabwrite stut_pen")
+    for i in range(len(PITCH_STEPS)):
+        p.obj(f"r_pen{i}", 1900, 50 + i * 50, f"r stut-pen{i}")
+        p.obj(f"t_pen{i}", 1900, 70 + i * 50, "t f b")
+        p.msg(f"pidx{i}", 1960, 90 + i * 50, str(i))
+        p.connect(f"r_pen{i}", 0, f"t_pen{i}")
+        p.connect(f"t_pen{i}", 1, f"pidx{i}")
+        p.connect(f"pidx{i}", 0, "pen_write", 1)
+        p.connect(f"t_pen{i}", 0, "pen_write", 0)
+    p.msg("pdefaults", 1900, 300, "; stut-pen0 1; stut-pen1 1; stut-pen2 1; stut-pen3 1; stut-pen4 1")
+    p.connect("lb", 0, "pdefaults")
+
     # ---- playback ----------------------------------------------------------------------
     # the sample for slice position phi was heard (elapsed + Ls*(1-phi)) ms ago, which
     # is Ls * (repeats finished so far + 1). Rounding the repeat count keeps the ramp's
     # float error from reaching the delay time.
-    p.obj("where", 400, 520, "expr~ $v2*(floor($v3/max($v2,1)-$v1+0.5)+1)")
+    # With k = repeats finished, phi = position in the repeat, Ls = repeat length,
+    # fwd = 1 forward / 0 reverse, r = playback rate (pitch ratio), the delay is
+    #   Ls * (k + phi + r * (fwd*(1-phi) + (1-fwd)*phi))
+    # r = 1, fwd = 1 gives Ls*(k+1) as before. Forward: the read point moves at rate r
+    # through a source window Ls*r long; reverse: at rate -r through the same window.
+    p.obj("where", 400, 520, "expr~ $v2*(floor($v3/max($v2,1)-$v1+0.5)+$v1+$v5*($v4*(1-$v1)+(1-$v4)*$v1))")
     p.obj("read", 400, 560, "delread4~ stut_buf")
     p.connect("rphase", 0, "where", 0)
     p.connect("ls_sig", 0, "where", 1)
     p.connect("elapsed", 0, "where", 2)
+    p.connect("fwd_sig", 0, "where", 3)
+    p.connect("ratio_sig", 0, "where", 4)
     p.connect("where", 0, "read")
     p.obj("win", 560, 520, "expr~ min(1,$v1*$v2)*min(1,(1-$v1)*$v2)")
     p.connect("rphase", 0, "win", 0)
@@ -233,7 +354,7 @@ def core() -> Patch:
     p.obj("auto_sel", 1200, 110, "sel 0 1")
     p.msg("auto_halt", 1200, 140, "stop")
     p.msg("auto_off", 1280, 140, "0")
-    p.obj("auto_hold", 1200, 420, "s stut-hold")
+    p.obj("auto_hold", 1200, 420, "s stut-hold-auto")
     p.obj("gap_rand", 1260, 170, "random 3500")
     p.obj("gap_add", 1260, 200, "+ 500")
     p.obj("gap_del", 1260, 230, "delay")
@@ -269,6 +390,88 @@ def core() -> Patch:
     p.connect("auto_end", 0, "auto_hold")
     p.connect("dur_t", 0, "auto_gate2")
     p.connect("auto_gate2", 0, "gap_rand")
+
+    # ---- volume-threshold trigger (separate block; off by default) ------------------------
+    # stut-thron 1 = on. stut-thr = threshold in dBFS (RMS). stut-thrmax = longest hold, ms.
+    # The input level is measured by env~ (RMS over THR_WIN samples, every THR_HOP). When it
+    # crosses above the threshold it sends stut-hold 1 (and starts the max-hold timer).
+    # It sends stut-hold 0 when the level has stayed below the threshold for THR_REL_MS, or
+    # when the max-hold timer runs out. It only sends hold 0 for a hold it started (it sends on stut-hold-auto, so a held MIDI note
+    # or Hold toggle keeps going after it releases). After a max-hold release it re-arms only once the level has
+    # fallen below the threshold again.
+    p.obj("th_env", 1600, 280, f"env~ {THR_WIN} {THR_HOP}")
+    p.obj("th_db", 1600, 310, "- 100")  # env~ gives dB with 100 = full scale
+    p.obj("th_cmp", 1600, 340, "expr $f1>$f2")
+    p.obj("th_chg", 1600, 370, "change")
+    p.obj("th_sel", 1600, 400, "sel 1")
+    p.connect("in", 0, "th_env")
+    p.chain("th_env", "th_db", "th_cmp", "th_chg", "th_sel")
+    p.obj("r_thr", 1700, 280, "r stut-thr")
+    p.connect("r_thr", 0, "th_cmp", 1)
+    p.obj("r_thrmax", 1900, 280, "r stut-thrmax")
+    p.obj("th_maxdel", 1900, 520, "delay 2000")
+    p.connect("r_thrmax", 0, "th_maxdel", 1)
+    p.obj("th_reldel", 1800, 520, f"delay {THR_REL_MS}")
+    # on: only when enabled and no threshold hold is already running
+    p.obj("r_thron", 1700, 400, "r stut-thron")
+    p.obj("th_en", 1600, 430, "spigot")
+    p.obj("th_idle", 1600, 460, "spigot 1")
+    p.msg("th_stoprel", 1750, 460, "stop")
+    p.connect("r_thron", 0, "th_en", 1)
+    p.connect("th_sel", 0, "th_en")
+    p.connect("th_sel", 0, "th_stoprel")  # back above: cancel a pending release
+    p.connect("th_stoprel", 0, "th_reldel")
+    p.connect("th_en", 0, "th_idle")
+    p.obj("th_start", 1600, 490, "t b b b")
+    p.connect("th_idle", 0, "th_start")
+    p.msg("th_busy", 1640, 520, "0")
+    p.msg("th_hold1", 1600, 520, "1")
+    p.obj("th_hold_s", 1600, 550, "s stut-hold-auto")
+    p.connect("th_start", 0, "th_hold1")
+    p.connect("th_hold1", 0, "th_hold_s")
+    p.connect("th_start", 1, "th_busy")
+    p.connect("th_busy", 0, "th_idle", 1)
+    p.connect("th_start", 2, "th_maxdel")
+    # below: start the release timer (only while a threshold hold is running)
+    p.obj("th_run1", 1800, 430, "spigot")  # open while a threshold hold runs
+    p.connect("th_sel", 1, "th_run1")  # the 0 that sel passes on: fall below
+    p.obj("th_down", 1800, 460, "b")
+    p.connect("th_run1", 0, "th_down")
+    p.connect("th_down", 0, "th_reldel")
+    # end: release timer, max-hold timer, or the toggle going off
+    p.obj("th_run2", 1800, 580, "spigot")
+    p.connect("th_reldel", 0, "th_run2")
+    p.connect("th_maxdel", 0, "th_run2")
+    p.obj("th_sel_off", 1700, 430, "sel 0")
+    p.obj("th_off_b", 1700, 460, "b")
+    p.connect("r_thron", 0, "th_sel_off")
+    p.connect("th_sel_off", 0, "th_off_b")
+    p.connect("th_off_b", 0, "th_run2")
+    p.obj("th_end", 1800, 610, "t b b b b b")
+    p.connect("th_run2", 0, "th_end")
+    p.msg("th_end0", 1800, 640, "0")
+    p.msg("th_stop1", 1860, 640, "stop")
+    p.msg("th_stop2", 1920, 640, "stop")
+    p.msg("th_idle1", 1980, 640, "1")
+    p.msg("th_idle0", 2040, 640, "0")
+    p.connect("th_end", 0, "th_end0")
+    p.connect("th_end0", 0, "th_hold_s")
+    p.connect("th_end", 1, "th_stop1")
+    p.connect("th_stop1", 0, "th_reldel")
+    p.connect("th_end", 2, "th_stop2")
+    p.connect("th_stop2", 0, "th_maxdel")
+    p.connect("th_end", 3, "th_idle1")
+    p.connect("th_idle1", 0, "th_idle", 1)
+    p.connect("th_end", 4, "th_idle0")
+    p.connect("th_idle0", 0, "th_run2", 1)
+    p.connect("th_idle0", 0, "th_run1", 1)
+    # the run flags: closed at the start, opened when a threshold hold starts
+    p.msg("th_open", 1700, 520, "1")
+    p.connect("th_start", 1, "th_open")
+    p.connect("th_open", 0, "th_run1", 1)
+    p.connect("th_open", 0, "th_run2", 1)
+    p.msg("defaults_thr", 1700, 700, "; stut-thr -30; stut-thrmax 2000")
+    p.connect("lb", 0, "defaults_thr")
 
     # every length may be picked until told otherwise
     p.msg("defaults", 200, 50, "; stut-en0 1; stut-en1 1; stut-en2 1; stut-en3 1")
@@ -374,7 +577,35 @@ def wrapper() -> Patch:
 
     p.comment("dry_l", 300, 200, "Live signal while repeating (0 = muted)")
     p.raw("dry", "#X obj 300 220 hsl 160 18 0 1 0 0 stut-dry empty empty -2 -8 0 10 -262144 -1 -1 0 1;")
+    extra_modes_wrapper(p)  # reverse / pitch / volume trigger controls
     return p
+
+
+def extra_modes_wrapper(p: Patch) -> None:
+    """Controls for reverse, pitch and the volume trigger. A separate block (below the
+    original controls) so it merges cleanly with other wrapper edits. All default off."""
+    p.size = (620, 800)
+    p.comment("x_title", 20, 570, "EXTRA MODES (all off by default)")
+    p.comment("rev_l", 20, 595, "Reverse")
+    p.raw("rev", "#X obj 20 615 tgl 25 0 stut-rev empty empty 17 7 0 10 -262144 -1 -1 0 1;")
+    p.comment("pitch_l", 80, 595, "Pitch (semitones)")
+    p.raw("pitch", "#X obj 80 615 nbx 4 20 -24 24 0 1 stut-pitch empty empty 0 -8 0 14 -262144 -1 -1 0 256;")
+    p.comment("oct_l", 180, 595, "Octave jump: -24  -12  0  +12  +24")
+    p.raw("oct", "#X obj 180 615 hradio 25 1 1 5 empty empty empty 0 -8 0 10 -262144 -1 -1 2;")
+    p.obj("oct_val", 180, 645, "expr ($f1-2)*12")
+    p.obj("oct_send", 180, 670, "s stut-pitch")
+    p.connect("oct", 0, "oct_val")
+    p.connect("oct_val", 0, "oct_send")
+    p.comment("rpitch_l", 20, 705, "Random pitch (on each re-pick), from: -24 -12 0 +12 +24")
+    p.raw("rpitch", "#X obj 20 725 tgl 25 0 stut-rpitch empty empty 17 7 0 10 -262144 -1 -1 0 1;")
+    for i in range(5):
+        p.raw(f"pen{i}", f"#X obj {80 + i * 34} 725 tgl 25 1 stut-pen{i} empty empty 17 7 0 10 -262144 -1 -1 1 1;")
+    p.comment("pshow_l", 270, 705, "Pitch now (st)")
+    p.raw("pitch_show", "#X obj 270 725 nbx 4 20 -1e+37 1e+37 0 0 empty stut-pitch-out empty 0 -8 0 14 -262144 -1 -1 0 256;")
+    p.comment("thr_l", 340, 595, "Volume trigger: on / threshold (dBFS) / max hold (ms)")
+    p.raw("thron", "#X obj 340 615 tgl 25 0 stut-thron empty empty 17 7 0 10 -262144 -1 -1 0 1;")
+    p.raw("thr", "#X obj 380 615 nbx 4 20 -60 0 0 1 stut-thr empty empty 0 -8 0 14 -262144 -1 -1 -30 256;")
+    p.raw("thrmax", "#X obj 450 615 nbx 5 20 100 10000 0 1 stut-thrmax empty empty 0 -8 0 14 -262144 -1 -1 2000 256;")
 
 
 if __name__ == "__main__":

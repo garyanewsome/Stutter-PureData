@@ -22,7 +22,7 @@ same maker's larger pedal.
 4. Short fades at loop seams to avoid clicks.
 5. Release returns the dry signal.
 6. Then: random length per trigger, fixed mode, optional dry mute.
-7. Later ideas: reverse and pitched repeats, volume-threshold trigger.
+7. Done 2026-12-06 (see Extra modes below): reverse and pitched repeats, volume-threshold trigger.
 
 ## Tools
 - Pure Data: free visual audio language by Miller Puckette, who also created Max.
@@ -81,3 +81,32 @@ A separate `TapeEcho:` idea could later become a second stage after the stutter.
 - Not done: measuring the pedal recordings.
 - Design choice to revisit by ear: the slice is the last N ms *before* the trigger, and
   the loop starts at once with a 4 ms fade in. The pedal may differ (needs the recording).
+
+## Extra modes (2026-12-06, branch backlog/stutter-extra-modes)
+All default off; the original behaviour and tests are unchanged. All use basic vanilla objects
+(env~, change, expr, sig~) so plugdata 0.9.3 / Pd 0.55 should cope. Tested offline in Pd 0.57 only.
+- Reverse (`stut-rev`): the read point runs from slice end to start. Same seam fades.
+- Pitch (`stut-pitch`, -24..24 semitones; rate r = 2^(st/12)): chosen approach is "keep the repeat
+  length, change the content window". The repeat still lasts the note length Ls (so the rhythm and the
+  random-length bounce are untouched) and reads the newest Ls*r ms of input at rate r: +12 plays the last
+  2*Ls at double speed, -12 plays the last Ls/2 at half speed. Alternative not taken: play the same Ls of
+  audio at rate r, which changes the repeat length and drifts off the beat. Pitch is plain resampling
+  (delread4~ interpolation), so it is a tape-style change, no formant correction; aliasing at +24 is
+  likely and not heard. The delay is `Ls*(k + phi + r*(fwd*(1-phi) + (1-fwd)*phi))`. Reverse and pitch
+  are latched at each pick, so a change waits for the next repeat set.
+- Random pitch (`stut-rpitch`, enables `stut-pen0..4` = -24 -12 0 +12 +24): on every pick (so on every
+  random re-pick, or each new hold) it draws an enabled step; `stut-pitch-out` feeds the "Pitch now" box.
+  While on, the manual pitch is ignored; turning it off restores the manual value. If no step is enabled
+  the previous pitch stays.
+- Volume trigger (`stut-thron`, `stut-thr` dBFS RMS default -30, `stut-thrmax` ms default 2000): `env~ 256 128`
+  on the input; crossing above starts a hold (`stut-hold 1`), it ends 150 ms after the level falls below or
+  at the max hold, then re-arms only after the level has fallen below. Caveats: the slice repeated is the
+  audio *before* the trigger (~5 ms of the onset at most), so on a loud hit it mostly repeats the lead-in
+  (consistent with the existing design choice, untested for taste). It shares `stut-hold` with MIDI and
+  Auto, so a held MIDI note is also ended by the trigger's release. env~ reads RMS, so its onset lag is a
+  few ms and the threshold is not a peak level.
+- Not heard by ear: reverse and pitched sound quality, seam smoothness at big pitch jumps, how the
+  threshold feels on real playing (attack/release times, 150 ms fixed), and none of it opened in plugdata's GUI
+  (the wrapper layout, below the original controls, is only checked to load without errors).
+- Tests: tests/test_core.py ExtraModeTests (reverse content, pitch ratio incl. +-12/+-24, random pitch picks)
+  and ThresholdTests (noise burst, max hold, off, switch-off).

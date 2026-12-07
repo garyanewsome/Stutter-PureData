@@ -16,8 +16,15 @@ Greenwood gets in Max/MSP. See NOTES.md for the research and decisions.
 
    Follow DAW tempo (plugin only): turn it on and the slice length uses the host's BPM (plugdata's `[playhead]`). The "BPM in use" box shows what the effect is using. If the host reports no tempo (standalone, or 0) it uses the manual BPM box. Keep `stutter_tempo.pd` next to the others.
 
-Not done yet: reverse/pitched
-repeats, volume trigger. Not yet compared against the pedal.
+
+Extra modes (bottom of the patch, all off by default):
+- Reverse: the repeat plays backwards.
+- Pitch: -24..+24 semitones (whammy-style), or click the octave row (-24 -12 0 +12 +24).
+  The repeat keeps its length (the rhythm stays on the grid); a higher pitch reads a longer stretch of the past.
+- Random pitch: each random re-pick also picks a pitch from the octave steps you leave ticked. The "Pitch now" box shows it.
+- Volume trigger: a hold starts when the input gets louder than the threshold (dBFS) and ends when it stays below for 150 ms or after the max hold time.
+
+Not yet compared against the pedal.
 
 ## How it works
 `stutter_core.pd` is a delay line that feeds itself. While holding, the line's
