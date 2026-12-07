@@ -510,7 +510,35 @@ def wrapper() -> Patch:
 
     p.comment("dry_l", 300, 200, "Live signal while repeating (0 = muted)")
     p.raw("dry", "#X obj 300 220 hsl 160 18 0 1 0 0 stut-dry empty empty -2 -8 0 10 -262144 -1 -1 0 1;")
+    extra_modes_wrapper(p)  # reverse / pitch / volume trigger controls
     return p
+
+
+def extra_modes_wrapper(p: Patch) -> None:
+    """Controls for reverse, pitch and the volume trigger. A separate block (below the
+    original controls) so it merges cleanly with other wrapper edits. All default off."""
+    p.size = (620, 800)
+    p.comment("x_title", 20, 570, "EXTRA MODES (all off by default)")
+    p.comment("rev_l", 20, 595, "Reverse")
+    p.raw("rev", "#X obj 20 615 tgl 25 0 stut-rev empty empty 17 7 0 10 -262144 -1 -1 0 1;")
+    p.comment("pitch_l", 80, 595, "Pitch (semitones)")
+    p.raw("pitch", "#X obj 80 615 nbx 4 20 -24 24 0 1 stut-pitch empty empty 0 -8 0 14 -262144 -1 -1 0 256;")
+    p.comment("oct_l", 180, 595, "Octave jump: -24  -12  0  +12  +24")
+    p.raw("oct", "#X obj 180 615 hradio 25 1 1 5 empty empty empty 0 -8 0 10 -262144 -1 -1 2;")
+    p.obj("oct_val", 180, 645, "expr ($f1-2)*12")
+    p.obj("oct_send", 180, 670, "s stut-pitch")
+    p.connect("oct", 0, "oct_val")
+    p.connect("oct_val", 0, "oct_send")
+    p.comment("rpitch_l", 20, 705, "Random pitch (on each re-pick), from: -24 -12 0 +12 +24")
+    p.raw("rpitch", "#X obj 20 725 tgl 25 0 stut-rpitch empty empty 17 7 0 10 -262144 -1 -1 0 1;")
+    for i in range(5):
+        p.raw(f"pen{i}", f"#X obj {80 + i * 34} 725 tgl 25 1 stut-pen{i} empty empty 17 7 0 10 -262144 -1 -1 1 1;")
+    p.comment("pshow_l", 270, 705, "Pitch now (st)")
+    p.raw("pitch_show", "#X obj 270 725 nbx 4 20 -1e+37 1e+37 0 0 empty stut-pitch-out empty 0 -8 0 14 -262144 -1 -1 0 256;")
+    p.comment("thr_l", 340, 595, "Volume trigger: on / threshold (dBFS) / max hold (ms)")
+    p.raw("thron", "#X obj 340 615 tgl 25 0 stut-thron empty empty 17 7 0 10 -262144 -1 -1 0 1;")
+    p.raw("thr", "#X obj 380 615 nbx 4 20 -60 0 0 1 stut-thr empty empty 0 -8 0 14 -262144 -1 -1 -30 256;")
+    p.raw("thrmax", "#X obj 450 615 nbx 5 20 100 10000 0 1 stut-thrmax empty empty 0 -8 0 14 -262144 -1 -1 2000 256;")
 
 
 if __name__ == "__main__":
