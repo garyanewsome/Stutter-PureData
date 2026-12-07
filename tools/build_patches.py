@@ -16,7 +16,14 @@ arrives by [receive]:
   stut-reps  most repeats before random mode picks again
   stut-en0 .. stut-en3  1/0: may random mode pick 1/4, 1/8, 1/16, 1/32
   stut-rev   1 = repeats play backwards (default 0)
-  stut-pitch semitones -12..12, repeat playback rate 2^(st/12) (default 0)
+  stut-thron 1 = volume trigger on: a hold starts when the input level crosses above
+             stut-thr (dBFS, RMS) and ends when it stays below for 150 ms or after
+             stut-thrmax ms (default off)
+  stut-pitch semitones -24..24, repeat playback rate 2^(st/12) (default 0)
+  stut-rpitch 1 = every pick also chooses a pitch at random from the enabled octave
+             steps (stut-pen0..4 = -24 -12 0 +12 +24, 1 = enabled, default all on);
+             0 = the manual stut-pitch (default off)
+Sends out also: stut-pitch-out (semitones now in use)
 Sends out, for display: stut-len-out (slice ms) and stut-div-out (1/N).
 """
 
@@ -30,6 +37,10 @@ OUT = pathlib.Path(__file__).resolve().parent.parent / "patches"
 FADE_MS = 4  # fade at each end of the repeated slice, so the loop point doesn't click
 GATE_MS = 5  # how quickly hold on/off cross-fades
 BUFFER_MS = 3000
+THR_WIN = 256  # env~ window (samples) for the volume trigger
+THR_HOP = 128  # and how often it reports
+PITCH_STEPS = (-24, -12, 0, 12, 24)  # the octave steps random pitch can pick
+THR_REL_MS = 150  # input must stay below the threshold this long to release
 
 
 BUF_MS = 9000  # ms of input kept. A fixed-length hold longer than this wears out its slice
@@ -182,7 +193,7 @@ def core() -> Patch:
     p.connect("elapsed_msg", 0, "elapsed")
 
     # ---- extra modes: reverse and pitch (read when a repeat is picked) --------------------
-    # stut-rev 1 = repeats play backwards; stut-pitch = semitones (-12..12). Both are
+    # stut-rev 1 = repeats play backwards; stut-pitch = semitones (-24..24). Both are
     # latched at each pick, so changing them never jumps in the middle of a repeat.
     p.obj("r_rev", 1400, 50, "r stut-rev")
     p.obj("rev_fwd", 1400, 80, "expr 1-($f1>0)")
@@ -191,17 +202,79 @@ def core() -> Patch:
     p.connect("r_rev", 0, "rev_fwd")
     p.connect("rev_fwd", 0, "f_fwd", 1)
     p.connect("f_fwd", 0, "fwd_sig")
-    p.obj("r_pitch", 1500, 50, "r stut-pitch")
     p.obj("pitch_ratio", 1500, 80, "expr pow(2,$f1/12)")
     p.obj("f_ratio", 1500, 110, "f 1")
     p.obj("ratio_sig", 1500, 140, "sig~")
-    p.connect("r_pitch", 0, "pitch_ratio")
     p.connect("pitch_ratio", 0, "f_ratio", 1)
     p.connect("f_ratio", 0, "ratio_sig")
     p.obj("latch_b", 1450, 20, "b")  # fired by every pick (t_out outlet 0)
     p.connect("t_out", 0, "latch_b")
-    p.connect("latch_b", 0, "f_fwd")
-    p.connect("latch_b", 0, "f_ratio")
+    p.obj("latch_t", 1450, 35, "t b b")  # first the random pitch pick, then the latch
+    p.connect("latch_b", 0, "latch_t")
+    p.connect("latch_t", 0, "f_fwd")
+    p.connect("latch_t", 0, "f_ratio")
+    # pitch in semitones arrives at pitch_in from the manual control or the random pick;
+    # it goes to the ratio and to the on-screen readout (stut-pitch-out)
+    p.obj("pitch_in", 1500, 60, "t f f")
+    p.obj("pitch_out", 1560, 80, "s stut-pitch-out")
+    p.connect("pitch_in", 0, "pitch_ratio")
+    p.connect("pitch_in", 1, "pitch_out")
+    # manual pitch (stut-pitch, semitones -24..24), blocked while random pitch is on
+    p.obj("r_pitch", 1500, 30, "r stut-pitch")
+    p.obj("f_man", 1500, 40, "f")
+    p.obj("man_gate", 1500, 50, "spigot 1")
+    p.connect("r_pitch", 0, "f_man", 1)
+    p.connect("r_pitch", 0, "man_gate", 0)
+    p.connect("man_gate", 0, "pitch_in")
+    # random pitch: stut-rpitch 1 = on each pick chooses from the enabled octave steps
+    # (stut-pen0..4 = -24 -12 0 +12 +24, 1 = enabled). Off again: the manual value returns.
+    p.obj("r_rpitch", 1700, 30, "r stut-rpitch")
+    p.obj("rp_t", 1700, 50, "t b f")
+    p.obj("rp_inv", 1700, 70, "expr 1-($f1>0)")
+    p.connect("r_rpitch", 0, "rp_t")
+    p.connect("rp_t", 1, "rp_inv")
+    p.connect("rp_inv", 0, "man_gate", 1)
+    p.connect("rp_t", 0, "f_man")  # bang-like: re-sends the stored manual pitch (passes only if random is off)
+    p.connect("f_man", 0, "man_gate")
+    p.obj("rp_gate", 1700, 130, "spigot")
+    p.msg("rp_tries", 1700, 150, "32")
+    p.obj("rp_until", 1700, 170, "until")
+    p.obj("rp_rand", 1700, 190, "random 5")
+    p.obj("rp_idx", 1700, 210, "t f f")
+    p.obj("rp_keep", 1780, 230, "f")
+    p.obj("rp_read", 1700, 230, "tabread stut_pen")
+    p.obj("rp_ok", 1700, 250, "sel 1")
+    p.obj("rp_okt", 1700, 270, "t b b")
+    p.obj("rp_pick", 1700, 290, "sel 0 1 2 3 4")
+    p.connect("latch_t", 1, "rp_gate")
+    p.connect("r_rpitch", 0, "rp_gate", 1)
+    p.connect("rp_gate", 0, "rp_tries")
+    p.connect("rp_tries", 0, "rp_until")
+    p.connect("rp_until", 0, "rp_rand")
+    p.connect("rp_rand", 0, "rp_idx")
+    p.connect("rp_idx", 1, "rp_keep", 1)
+    p.connect("rp_idx", 0, "rp_read")
+    p.connect("rp_read", 0, "rp_ok")
+    p.connect("rp_ok", 0, "rp_okt")
+    p.connect("rp_okt", 1, "rp_until", 1)
+    p.connect("rp_okt", 0, "rp_keep")
+    p.connect("rp_keep", 0, "rp_pick")
+    for i, st in enumerate(PITCH_STEPS):
+        p.msg(f"rp_as{i}", 1700 + i * 40, 320, str(st))
+        p.connect("rp_pick", i, f"rp_as{i}")
+        p.connect(f"rp_as{i}", 0, "pitch_in")
+    p.obj("pen_table", 1900, 30, f"table stut_pen {len(PITCH_STEPS)}")
+    p.obj("pen_write", 1900, 330, "tabwrite stut_pen")
+    for i in range(len(PITCH_STEPS)):
+        p.obj(f"r_pen{i}", 1900, 50 + i * 50, f"r stut-pen{i}")
+        p.obj(f"t_pen{i}", 1900, 70 + i * 50, "t f b")
+        p.msg(f"pidx{i}", 1960, 90 + i * 50, str(i))
+        p.connect(f"r_pen{i}", 0, f"t_pen{i}")
+        p.connect(f"t_pen{i}", 1, f"pidx{i}")
+        p.connect(f"pidx{i}", 0, "pen_write", 1)
+        p.connect(f"t_pen{i}", 0, "pen_write", 0)
+    p.msg("pdefaults", 1900, 300, "; stut-pen0 1; stut-pen1 1; stut-pen2 1; stut-pen3 1; stut-pen4 1")
+    p.connect("lb", 0, "pdefaults")
 
     # ---- playback ----------------------------------------------------------------------
     # the sample for slice position phi was heard (elapsed + Ls*(1-phi)) ms ago, which
@@ -294,6 +367,88 @@ def core() -> Patch:
     p.connect("auto_end", 0, "auto_hold")
     p.connect("dur_t", 0, "auto_gate2")
     p.connect("auto_gate2", 0, "gap_rand")
+
+    # ---- volume-threshold trigger (separate block; off by default) ------------------------
+    # stut-thron 1 = on. stut-thr = threshold in dBFS (RMS). stut-thrmax = longest hold, ms.
+    # The input level is measured by env~ (RMS over THR_WIN samples, every THR_HOP). When it
+    # crosses above the threshold it sends stut-hold 1 (and starts the max-hold timer).
+    # It sends stut-hold 0 when the level has stayed below the threshold for THR_REL_MS, or
+    # when the max-hold timer runs out. It never sends hold 0 unless it started the hold, so a
+    # MIDI hold is left alone. After a max-hold release it re-arms only once the level has
+    # fallen below the threshold again.
+    p.obj("th_env", 1600, 280, f"env~ {THR_WIN} {THR_HOP}")
+    p.obj("th_db", 1600, 310, "- 100")  # env~ gives dB with 100 = full scale
+    p.obj("th_cmp", 1600, 340, "expr $f1>$f2")
+    p.obj("th_chg", 1600, 370, "change")
+    p.obj("th_sel", 1600, 400, "sel 1")
+    p.connect("in", 0, "th_env")
+    p.chain("th_env", "th_db", "th_cmp", "th_chg", "th_sel")
+    p.obj("r_thr", 1700, 280, "r stut-thr")
+    p.connect("r_thr", 0, "th_cmp", 1)
+    p.obj("r_thrmax", 1900, 280, "r stut-thrmax")
+    p.obj("th_maxdel", 1900, 520, "delay 2000")
+    p.connect("r_thrmax", 0, "th_maxdel", 1)
+    p.obj("th_reldel", 1800, 520, f"delay {THR_REL_MS}")
+    # on: only when enabled and no threshold hold is already running
+    p.obj("r_thron", 1700, 400, "r stut-thron")
+    p.obj("th_en", 1600, 430, "spigot")
+    p.obj("th_idle", 1600, 460, "spigot 1")
+    p.msg("th_stoprel", 1750, 460, "stop")
+    p.connect("r_thron", 0, "th_en", 1)
+    p.connect("th_sel", 0, "th_en")
+    p.connect("th_sel", 0, "th_stoprel")  # back above: cancel a pending release
+    p.connect("th_stoprel", 0, "th_reldel")
+    p.connect("th_en", 0, "th_idle")
+    p.obj("th_start", 1600, 490, "t b b b")
+    p.connect("th_idle", 0, "th_start")
+    p.msg("th_busy", 1640, 520, "0")
+    p.msg("th_hold1", 1600, 520, "1")
+    p.obj("th_hold_s", 1600, 550, "s stut-hold")
+    p.connect("th_start", 0, "th_hold1")
+    p.connect("th_hold1", 0, "th_hold_s")
+    p.connect("th_start", 1, "th_busy")
+    p.connect("th_busy", 0, "th_idle", 1)
+    p.connect("th_start", 2, "th_maxdel")
+    # below: start the release timer (only while a threshold hold is running)
+    p.obj("th_run1", 1800, 430, "spigot")  # open while a threshold hold runs
+    p.connect("th_sel", 1, "th_run1")  # the 0 that sel passes on: fall below
+    p.obj("th_down", 1800, 460, "b")
+    p.connect("th_run1", 0, "th_down")
+    p.connect("th_down", 0, "th_reldel")
+    # end: release timer, max-hold timer, or the toggle going off
+    p.obj("th_run2", 1800, 580, "spigot")
+    p.connect("th_reldel", 0, "th_run2")
+    p.connect("th_maxdel", 0, "th_run2")
+    p.obj("th_sel_off", 1700, 430, "sel 0")
+    p.obj("th_off_b", 1700, 460, "b")
+    p.connect("r_thron", 0, "th_sel_off")
+    p.connect("th_sel_off", 0, "th_off_b")
+    p.connect("th_off_b", 0, "th_run2")
+    p.obj("th_end", 1800, 610, "t b b b b b")
+    p.connect("th_run2", 0, "th_end")
+    p.msg("th_end0", 1800, 640, "0")
+    p.msg("th_stop1", 1860, 640, "stop")
+    p.msg("th_stop2", 1920, 640, "stop")
+    p.msg("th_idle1", 1980, 640, "1")
+    p.msg("th_idle0", 2040, 640, "0")
+    p.connect("th_end", 0, "th_end0")
+    p.connect("th_end0", 0, "th_hold_s")
+    p.connect("th_end", 1, "th_stop1")
+    p.connect("th_stop1", 0, "th_reldel")
+    p.connect("th_end", 2, "th_stop2")
+    p.connect("th_stop2", 0, "th_maxdel")
+    p.connect("th_end", 3, "th_idle1")
+    p.connect("th_idle1", 0, "th_idle", 1)
+    p.connect("th_end", 4, "th_idle0")
+    p.connect("th_idle0", 0, "th_run2", 1)
+    p.connect("th_idle0", 0, "th_run1", 1)
+    # the run flags: closed at the start, opened when a threshold hold starts
+    p.msg("th_open", 1700, 520, "1")
+    p.connect("th_start", 1, "th_open")
+    p.connect("th_open", 0, "th_run1", 1)
+    p.connect("th_open", 0, "th_run2", 1)
+    p.msg("defaults_thr", 1700, 700, "; stut-thr -30; stut-thrmax 2000")
+    p.connect("lb", 0, "defaults_thr")
 
     # every length may be picked until told otherwise
     p.msg("defaults", 200, 50, "; stut-en0 1; stut-en1 1; stut-en2 1; stut-en3 1")

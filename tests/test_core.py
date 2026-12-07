@@ -57,6 +57,9 @@ def render(source, events, seconds, patch="stutter_core", setup=""):
     h.obj("rdiv", 200, 300, "r stut-div-out")
     h.obj("pdiv", 200, 330, "print DIV")
     h.connect("rdiv", 0, "pdiv")
+    h.obj("rpit", 200, 360, "r stut-pitch-out")
+    h.obj("ppit", 200, 390, "print PITCH")
+    h.connect("rpit", 0, "ppit")
     h.msg("setup", 200, 50, f"; pd dsp 1; stut-bpm 120; stut-div 8; stut-dry 0; stut-reps 4 {setup}")
     h.msg("open_out", 200, 100, f"open -bytes 2 {work}/out.wav")
     h.msg("start_out", 200, 130, "start")
@@ -245,7 +248,7 @@ class ExtraModeTests(unittest.TestCase):
 
     def test_pitch_shifts_the_repeat_frequency_by_the_expected_ratio(self):
         sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
-        for semitones in (-12, -5, 0, 7, 12):
+        for semitones in (-24, -12, -5, 0, 7, 12, 24):
             y = self.held(sine, f"stut-pitch {semitones}")
             got = crossings_per_second(y, int(1.1 * RATE), int(1.9 * RATE))
             want = 440 * 2 ** (semitones / 12)
@@ -261,6 +264,38 @@ class ExtraModeTests(unittest.TestCase):
         error, t0 = self.best_start(
             y, lambda t0, j: x[t0 - 2 * L + 2 * (j % L)] * window((j % L) / L, ratio), range(L + 600, 2 * L - 600, 7))
         self.assertLess(error, 0.02, f"best start {t0}")
+
+    def pitch_picks(self):
+        return [int(float(line.split()[-1])) for line in render.log.splitlines() if line.startswith("PITCH:")]
+
+    def test_octave_jumps_double_and_halve_the_frequency(self):
+        sine = [0.5 * math.sin(2 * math.pi * 330 * n / RATE) for n in range(3 * RATE)]
+        base = crossings_per_second(self.held(sine, "stut-pitch 0"), int(1.1 * RATE), int(1.9 * RATE))
+        for semitones, factor in ((12, 2), (-12, 0.5), (24, 4), (-24, 0.25)):
+            got = crossings_per_second(self.held(sine, f"stut-pitch {semitones}"), int(1.1 * RATE), int(1.9 * RATE))
+            self.assertLess(abs(got / (base * factor) - 1), 0.015, f"{semitones}: {got} vs {base}")
+
+    def test_random_pitch_picks_only_enabled_octave_steps(self):
+        setup = "stut-random 1; stut-reps 2; stut-rpitch 1; stut-pen0 0; stut-pen2 0; stut-pen4 0"  # -12 and +12 only
+        events = [(10, setup), (1000, "stut-hold 1"), (9000, "stut-hold 0")]
+        render(noise(10), events, 10)
+        picks = self.pitch_picks()
+        self.assertGreaterEqual(len(picks), 6, picks)
+        held = [p for p in picks if p != 0]  # (the 0 is the manual value announced when random is switched on)
+        self.assertTrue(set(held) <= {-12, 12}, picks)
+        self.assertEqual(set(held), {-12, 12}, picks)
+
+    def test_random_pitch_plays_the_picked_pitch(self):
+        sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
+        y = self.held(sine, "stut-rpitch 1; stut-pen0 0; stut-pen1 0; stut-pen2 0; stut-pen4 0")  # only +12
+        got = crossings_per_second(y, int(1.1 * RATE), int(1.9 * RATE))
+        self.assertLess(abs(got / 880 - 1), 0.015, got)
+
+    def test_random_pitch_off_keeps_the_manual_pitch_and_turning_it_off_restores_it(self):
+        sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
+        y = self.held(sine, "stut-pitch -12; stut-rpitch 1; stut-rpitch 0")
+        got = crossings_per_second(y, int(1.1 * RATE), int(1.9 * RATE))
+        self.assertLess(abs(got / 220 - 1), 0.015, got)
 
     def test_reverse_and_pitch_together(self):
         sine = [0.5 * math.sin(2 * math.pi * 440 * n / RATE) for n in range(3 * RATE)]
